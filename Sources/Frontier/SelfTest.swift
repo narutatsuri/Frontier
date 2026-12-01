@@ -1,6 +1,10 @@
 import AppKit
 import Foundation
+
 import WebKit
+
+/// The self-test's scratch folder, removed at exit (see `atexit` in the self-test).
+nonisolated(unsafe) var selfTestScratch = ""
 
 /// The ordering logic, which is the whole app and is invisible in a screenshot.
 ///
@@ -25,6 +29,10 @@ enum SelfTest {
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("frontier-selftest-\(getpid())-\(UUID().uuidString.prefix(8))")
         try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        // Removed however the run ends: the checks exit from several places
+        // (and the app's run loop never returns), so a defer would never fire.
+        selfTestScratch = scratch.path
+        atexit { if !selfTestScratch.isEmpty { try? FileManager.default.removeItem(atPath: selfTestScratch) } }
         setenv("FRONTIER_ROOT", scratch.appendingPathComponent("store").path, 1)
         setenv("FRONTIER_CLAUDE", scratch.appendingPathComponent("no-claude-here").path, 1)
         guard Store.root.path.hasPrefix(scratch.path) else {

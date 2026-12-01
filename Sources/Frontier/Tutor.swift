@@ -97,6 +97,16 @@ enum Tutor {
         let text = String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let seconds = Int(Date().timeIntervalSince(started))
+        // A failing CLI often says why on stdout — "Credit balance is too
+        // low", "Invalid API key · Please run /login" — and that text used to
+        // be saved as the entry. A non-zero exit is a failure whatever it printed.
+        if p.terminationStatus != 0 {
+            let err = String(data: errorData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let said = [text ?? "", err].filter { !$0.isEmpty }.joined(separator: " / ")
+            return .failure(Failure(detail: "claude exited with status \(p.terminationStatus)"
+                + (said.isEmpty ? "" : " — \(said.prefix(200))")))
+        }
         if text?.isEmpty ?? true {
             let err = String(data: errorData, encoding: .utf8) ?? ""
             return .failure(Failure(detail: "empty reply after \(seconds)s"
@@ -480,7 +490,20 @@ enum Tutor {
 
             Mathematics in LaTeX, inline as $…$ and displayed as $$…$$.
             """
-        return ask(prompt, timeout: 900)
+        return ask(prompt, timeout: 900).flatMap { reply in
+            hasHeading(reply) ? .success(reply)
+                : .failure(Failure(detail: "the reply was not a walkthrough: \(reply.prefix(160))"))
+        }
+    }
+
+    /// Both the entry and the walkthrough are asked for under `##` headings, so
+    /// a reply with none is not one of them — it is the CLI saying something
+    /// about itself (logged out, out of credit) with a zero exit status, and
+    /// saving it would replace a real entry with an error message.
+    static func hasHeading(_ text: String) -> Bool {
+        text.components(separatedBy: "\n").contains {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("## ")
+        }
     }
 
     struct Written {
@@ -538,7 +561,11 @@ enum Tutor {
             Then, after a line containing only TEST:, write the test for this \
             entry. \(testFormat)
             """
-        return ask(prompt).map(parseEntry)
+        return ask(prompt).flatMap { reply in
+            let written = parseEntry(reply)
+            return hasHeading(written.body) ? .success(written)
+                : .failure(Failure(detail: "the reply was not an entry: \(reply.prefix(160))"))
+        }
     }
 
     /// The entry, its sources and its test, out of a reply.

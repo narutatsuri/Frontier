@@ -97,11 +97,7 @@ final class Model: ObservableObject {
                     self.note = "No answer from the model — \(result.failureDetail ?? "no detail")"
                     return
                 }
-                var c = concept
-                c.body = written.body
-                c.questions = written.questions
-                c.sources = written.sources
-                Store.shared.save(c)
+                Model.apply(written, to: concept)
                 self.load()
             }
             // Link checking is slower than writing and matters less, so the
@@ -116,6 +112,21 @@ final class Model: ObservableObject {
                 self.load()
             }
         }
+    }
+
+    /// Files a freshly written entry.
+    ///
+    /// A reply that came without a TEST section keeps the test the concept
+    /// already has: an entry rewritten without questions is still better
+    /// tested by the old ones than by none.
+    @discardableResult
+    static func apply(_ written: Tutor.Written, to concept: Concept) -> Concept {
+        var c = concept
+        c.body = written.body
+        if !written.questions.isEmpty { c.questions = written.questions }
+        c.sources = written.sources
+        Store.shared.save(c)
+        return c
     }
 
     /// Writes a test for an entry that has none.

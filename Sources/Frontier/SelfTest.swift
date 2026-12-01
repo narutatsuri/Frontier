@@ -68,6 +68,34 @@ enum SelfTest {
               && (try? succeeding?.get()) == "an answer",
               "got \(failing?.failureDetail ?? "nil") / \(String(describing: succeeding))")
 
+        // --- a CLI error is not an entry
+        //
+        // A logged-out or out-of-credit CLI prints its complaint on stdout. It
+        // used to be saved as the concept's body, and the test was wiped
+        // because the "reply" had no TEST: section.
+        fakeClaude("broke", "cat >/dev/null; echo 'Credit balance is too low'; exit 1")
+        let broke = Tutor.ask("anything", timeout: 20)
+        check("a non-zero exit is a failure, whatever was printed",
+              (try? broke.get()) == nil && broke.failureDetail?.contains("status 1") == true,
+              "got \(String(describing: broke))")
+        fakeClaude("loggedout", "cat >/dev/null; echo 'Invalid API key · Please run /login'")
+        let notAnEntry = Tutor.write(make("x"), context: [])
+        check("a reply that is not an entry is not saved as one",
+              (try? notAnEntry.get()) == nil, "got \(String(describing: try? notAnEntry.get()))")
+        check("and neither is a walkthrough",
+              (try? Tutor.walkthrough(make("x"), context: []).get()) == nil)
+        var tested = make("tested")
+        tested.body = "## old\n\nthe old entry"
+        tested.questions = [.init(prompt: "Why?", expected: "because")]
+        Store.shared.save(tested)
+        let rewritten = Model.apply(Tutor.Written(body: "## new\n\nthe new entry", sources: []),
+                                    to: tested)
+        check("a rewrite with no TEST section keeps the existing test",
+              rewritten.questions.count == 1
+              && Store.shared.concept("tested")?.questions.count == 1
+              && Store.shared.concept("tested")?.body.contains("the new entry") == true,
+              "the test was wiped whenever the reply lacked one")
+
         func make(_ id: String, requires: [String] = [], status: Concept.Status = .unread,
                   area: Concept.Area = .systems, dated: Date? = nil) -> Concept {
             var c = Concept(id: id, title: id.capitalized)

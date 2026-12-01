@@ -105,17 +105,15 @@ enum CLI {
         guard Tutor.isAvailable else { print("claude CLI not found"); exit(1) }
         print("writing \(c.title)…")
         let result = Tutor.write(c, context: Store.shared.concepts)
-        guard let written = try? result.get() else {
+        guard var written = try? result.get() else {
             print("the model did not answer — \(result.failureDetail ?? "no detail")"); exit(1)
         }
-        c.body = written.body
-        c.questions = written.questions
-        c.sources = written.sources.map { s in
+        written.sources = written.sources.map { s in
             var s = s
             s.reachable = SourceCheck.reachable(s.url)
             return s
         }
-        Store.shared.save(c)
+        c = Model.apply(written, to: c)
         print(c.body)
         print("\nsources:")
         for s in c.sources {

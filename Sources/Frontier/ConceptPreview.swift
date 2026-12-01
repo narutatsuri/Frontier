@@ -219,7 +219,9 @@ struct ConceptPreview: NSViewRepresentable {
 
             Task.detached { [coordinator = self] in
                 // One call for every written answer, off the main thread.
-                let graded = toGrade.isEmpty ? [] : Tutor.grade(toGrade)
+                let gradeResult = toGrade.isEmpty ? .success([]) : Tutor.grade(toGrade)
+                let graded = (try? gradeResult.get()) ?? []
+                let why = gradeResult.failureDetail
                 await MainActor.run {
                     var marks: [[String: Any]] = []
                     var total = 0.0
@@ -236,7 +238,7 @@ struct ConceptPreview: NSViewRepresentable {
                                 comment = graded[slot].comment
                             } else {
                                 score = 0.5
-                                comment = "not marked — " + (Tutor.lastError ?? "no answer from the model")
+                                comment = "not marked — " + (why ?? "no answer from the model")
                             }
                         } else {
                             score = (chosen[safe: i] ?? -1) == q.correct ? 1 : 0

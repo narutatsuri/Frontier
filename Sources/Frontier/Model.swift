@@ -89,10 +89,14 @@ final class Model: ObservableObject {
         busy = concept.id
         let context = concepts
         Task.detached {
-            let written = Tutor.write(concept, context: context)
+            let result = Tutor.write(concept, context: context)
+            let written = try? result.get()
             await MainActor.run {
                 self.busy = nil
-                guard let written else { self.note = "No answer from the model."; return }
+                guard let written else {
+                    self.note = "No answer from the model — \(result.failureDetail ?? "no detail")"
+                    return
+                }
                 var c = concept
                 c.body = written.body
                 c.questions = written.questions
@@ -124,11 +128,11 @@ final class Model: ObservableObject {
         guard Tutor.isAvailable else { note = "The claude CLI was not found."; return }
         busy = concept.id
         Task.detached {
-            let questions = Tutor.retest(concept)
+            let result = Tutor.retest(concept)
             await MainActor.run {
                 self.busy = nil
-                guard !questions.isEmpty else {
-                    self.note = "No test came back — \(Tutor.lastError ?? "no detail")"
+                guard let questions = try? result.get(), !questions.isEmpty else {
+                    self.note = "No test came back — \(result.failureDetail ?? "no detail")"
                     return
                 }
                 var c = concept
@@ -146,11 +150,11 @@ final class Model: ObservableObject {
         busy = concept.id
         let context = concepts
         Task.detached {
-            let text = Tutor.walkthrough(concept, context: context)
+            let result = Tutor.walkthrough(concept, context: context)
             await MainActor.run {
                 self.busy = nil
-                guard let text, !text.isEmpty else {
-                    self.note = "No answer — \(Tutor.lastError ?? "no detail")"
+                guard let text = try? result.get(), !text.isEmpty else {
+                    self.note = "No answer — \(result.failureDetail ?? "no detail")"
                     return
                 }
                 var c = concept
@@ -181,25 +185,28 @@ final class Model: ObservableObject {
             let batches = Resource.batches(loaded.sections)
             var proposed: [Concept] = []
             var addedTotal = 0
+            var lastFailure: String?
             for (i, batch) in batches.enumerated() {
                 await MainActor.run {
                     self.importProgress = "\(loaded.name) — section \(i + 1) of \(batches.count)…"
                 }
-                let concepts = Tutor.digest(
+                let result = Tutor.digest(
                     resource: loaded.name,
                     sections: batch.map { ($0.title, $0.text) },
                     existing: existing, proposed: proposed)
+                lastFailure = result.failureDetail ?? lastFailure
+                let concepts = (try? result.get()) ?? []
                 proposed += concepts
                 // Saved as they arrive, so a failure halfway keeps the chapters
                 // already digested rather than discarding twenty minutes.
                 addedTotal += await MainActor.run { Store.shared.add(concepts) }
                 await MainActor.run { self.load() }
             }
-            let total = addedTotal, name = loaded.name
+            let total = addedTotal, name = loaded.name, why = lastFailure
             await MainActor.run {
                 self.busy = nil; self.importProgress = nil
                 self.note = total == 0
-                    ? "Nothing came back — \(Tutor.lastError ?? "no detail")."
+                    ? "Nothing came back — \(why ?? "no detail")."
                     : "Imported \(total) concepts from \(name). The daily session now walks through it in order."
                 self.load()
             }
@@ -222,13 +229,16 @@ final class Model: ObservableObject {
                 let topics = Courses.topics(of: course)
                 return topics.isEmpty ? nil : (course.name, topics)
             }
-            let proposed = fetched.isEmpty
+            let result = fetched.isEmpty
                 ? Tutor.expand(seeds: Frontier.missing(existing), existing: existing, count: count)
                 : Tutor.next(from: fetched, existing: existing, count: count)
+            let proposed = (try? result.get()) ?? []
             await MainActor.run {
                 let added = Store.shared.add(proposed)
                 self.busy = nil
-                self.note = added == 0 ? "Nothing new came back." : "Added \(added) concepts."
+                self.note = added == 0
+                    ? "Nothing new came back" + (result.failureDetail.map { " — \($0)" } ?? ".")
+                    : "Added \(added) concepts."
                 self.load()
             }
         }

@@ -41,9 +41,32 @@ enum SelfTest {
             setenv("FRONTIER_CLAUDE", url.path, 1)
             return url.path
         }
-        _ = fakeClaude
         check("the self-test writes only to a temporary store",
               Store.conceptsDir.path.hasPrefix(scratch.path) && Tutor.cliPath == nil)
+
+        // --- each model call reports its own failure
+        //
+        // Two calls at once, as when a grade runs while an entry is written:
+        // one fails fast with an empty reply, the other answers later. With a
+        // shared "last error" the slow success overwrote the fast failure's
+        // reason, so the failure was explained as "answered in 1s".
+        fakeClaude("concurrent", """
+            prompt=$(cat)
+            case "$prompt" in
+              *fail*) exit 0 ;;
+              *) sleep 1; echo "an answer" ;;
+            esac
+            """)
+        let failingBox = Box<Tutor.Reply<String>>(), succeedingBox = Box<Tutor.Reply<String>>()
+        let calls = DispatchGroup()
+        DispatchQueue.global().async(group: calls) { failingBox.set(Tutor.ask("please fail", timeout: 20)) }
+        DispatchQueue.global().async(group: calls) { succeedingBox.set(Tutor.ask("please answer", timeout: 20)) }
+        calls.wait()
+        let failing = failingBox.value, succeeding = succeedingBox.value
+        check("a failed call keeps its own reason when another call succeeds",
+              failing?.failureDetail?.hasPrefix("empty reply") == true
+              && (try? succeeding?.get()) == "an answer",
+              "got \(failing?.failureDetail ?? "nil") / \(String(describing: succeeding))")
 
         func make(_ id: String, requires: [String] = [], status: Concept.Status = .unread,
                   area: Concept.Area = .systems, dated: Date? = nil) -> Concept {
@@ -526,4 +549,13 @@ enum SelfTest {
         app.run()
         exit(fails == 0 ? 0 : 1)   // app.run() does not return; the compiler wants this
     }
+}
+
+/// A value handed back from another thread, for checks that run work off the
+/// main thread and wait for it.
+final class Box<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: T?
+    func set(_ v: T) { lock.lock(); stored = v; lock.unlock() }
+    var value: T? { lock.lock(); defer { lock.unlock() }; return stored }
 }

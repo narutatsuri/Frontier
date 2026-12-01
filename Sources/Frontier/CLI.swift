@@ -71,7 +71,9 @@ enum CLI {
         // graph has holes the moment one of them rests on something missing.
         let wanted = count ?? max(18, seeds.count + seeds.count / 2)
         print("asking for \(wanted) concepts")
-        let proposed = Tutor.expand(seeds: seeds, existing: Store.shared.concepts, count: wanted)
+        let result = Tutor.expand(seeds: seeds, existing: Store.shared.concepts, count: wanted)
+        if let why = result.failureDetail { print("no answer — \(why)") }
+        let proposed = (try? result.get()) ?? []
         let added = Store.shared.add(proposed)
         print("added \(added) concepts (\(proposed.count) proposed)")
         report()
@@ -88,9 +90,11 @@ enum CLI {
             return topics.isEmpty ? nil : (course.name, topics)
         }
         print("growing by \(count), following \(fetched.count) courses…")
-        let proposed = fetched.isEmpty
+        let result = fetched.isEmpty
             ? Tutor.expand(seeds: Frontier.missing(existing), existing: existing, count: count)
             : Tutor.next(from: fetched, existing: existing, count: count)
+        if let why = result.failureDetail { print("no answer — \(why)") }
+        let proposed = (try? result.get()) ?? []
         print("added \(Store.shared.add(proposed)) concepts")
         report()
         exit(0)
@@ -100,8 +104,9 @@ enum CLI {
         guard var c = Store.shared.concept(id) else { print("no concept: \(id)"); exit(1) }
         guard Tutor.isAvailable else { print("claude CLI not found"); exit(1) }
         print("writing \(c.title)…")
-        guard let written = Tutor.write(c, context: Store.shared.concepts) else {
-            print("the model did not answer — \(Tutor.lastError ?? "no detail")"); exit(1)
+        let result = Tutor.write(c, context: Store.shared.concepts)
+        guard let written = try? result.get() else {
+            print("the model did not answer — \(result.failureDetail ?? "no detail")"); exit(1)
         }
         c.body = written.body
         c.questions = written.questions
@@ -146,12 +151,13 @@ enum CLI {
         var addedTotal = 0
         for (i, batch) in batches.enumerated() {
             print("\n[\(i + 1)/\(batches.count)] \(batch.map(\.title).joined(separator: " · ").prefix(90))")
-            let concepts = Tutor.digest(
+            let result = Tutor.digest(
                 resource: loaded.name,
                 sections: batch.map { ($0.title, $0.text) },
                 existing: Store.shared.concepts, proposed: proposed)
+            let concepts = (try? result.get()) ?? []
             guard !concepts.isEmpty else {
-                print("   nothing came back — \(Tutor.lastError ?? "no detail")")
+                print("   nothing came back — \(result.failureDetail ?? "no detail")")
                 continue
             }
             proposed += concepts
@@ -169,8 +175,9 @@ enum CLI {
         guard var c = Store.shared.concept(id) else { print("no concept: \(id)"); exit(1) }
         guard Tutor.isAvailable else { print("claude CLI not found"); exit(1) }
         print("walking through \(c.title)…")
-        guard let text = Tutor.walkthrough(c, context: Store.shared.concepts) else {
-            print("no answer — \(Tutor.lastError ?? "no detail")"); exit(1)
+        let result = Tutor.walkthrough(c, context: Store.shared.concepts)
+        guard let text = try? result.get() else {
+            print("no answer — \(result.failureDetail ?? "no detail")"); exit(1)
         }
         c.walkthrough = text
         Store.shared.save(c)
@@ -206,8 +213,9 @@ enum CLI {
         }
         guard !fetched.isEmpty else { print("no syllabus could be read"); exit(1) }
         print("\nsynthesising — this takes a few minutes…")
-        let proposed = Tutor.synthesise(courses: fetched, existing: Store.shared.concepts)
-        if proposed.isEmpty { print("no answer — \(Tutor.lastError ?? "no detail")"); exit(1) }
+        let result = Tutor.synthesise(courses: fetched, existing: Store.shared.concepts)
+        let proposed = (try? result.get()) ?? []
+        if proposed.isEmpty { print("no answer — \(result.failureDetail ?? "nothing proposed")"); exit(1) }
         print("added \(Store.shared.add(proposed)) of \(proposed.count) proposed")
         report()
         exit(0)
@@ -217,9 +225,10 @@ enum CLI {
         guard Tutor.isAvailable else { print("claude CLI not found"); exit(1) }
         let all = Store.shared.concepts
         print("rewriting mathematics as LaTeX in \(all.count) concepts…")
-        let rewritten = Tutor.latexify(all)
+        let result = Tutor.latexify(all)
+        let rewritten = (try? result.get()) ?? [:]
         guard !rewritten.isEmpty else {
-            print("no answer — \(Tutor.lastError ?? "no detail")"); exit(1)
+            print("no answer — \(result.failureDetail ?? "nothing parsed")"); exit(1)
         }
         var changed = 0
         for var c in all {
@@ -258,9 +267,9 @@ enum CLI {
         guard c.isWritten else { print("\(c.title) has no entry to test on"); exit(1) }
         guard Tutor.isAvailable else { print("claude CLI not found"); exit(1) }
         print("writing a test for \(c.title)…")
-        let questions = Tutor.retest(c)
-        guard !questions.isEmpty else {
-            print("nothing came back — \(Tutor.lastError ?? "no detail")"); exit(1)
+        let result = Tutor.retest(c)
+        guard let questions = try? result.get(), !questions.isEmpty else {
+            print("nothing came back — \(result.failureDetail ?? "no detail")"); exit(1)
         }
         c.questions = questions
         Store.shared.save(c)

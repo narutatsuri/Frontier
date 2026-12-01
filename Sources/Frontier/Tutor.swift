@@ -29,13 +29,23 @@ enum Tutor {
 
     static var isAvailable: Bool { cliPath != nil }
 
-    /// Reports how long it took and why it stopped, because a silent nil
-    /// after four minutes is indistinguishable from a broken CLI.
-    static var lastError: String?
+    /// Why a call produced nothing, because a silent nil after four minutes is
+    /// indistinguishable from a broken CLI.
+    ///
+    /// Returned with each call rather than kept in a shared static: calls run
+    /// on background tasks, several at once (a grade while an entry is being
+    /// written), and a shared "last error" was both a data race and liable to
+    /// report one call's failure under another's.
+    struct Failure: Error, CustomStringConvertible {
+        var detail: String
+        var description: String { detail }
+    }
 
-    static func ask(_ prompt: String, timeout: TimeInterval = 600) -> String? {
+    typealias Reply<T> = Result<T, Failure>
+
+    static func ask(_ prompt: String, timeout: TimeInterval = 600) -> Reply<String> {
         let started = Date()
-        guard let cli = cliPath else { return nil }
+        guard let cli = cliPath else { return .failure(Failure(detail: "the claude CLI was not found")) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cli)
         // Tools off, explicitly.
@@ -52,7 +62,7 @@ enum Tutor {
         p.standardInput = stdin
         p.standardOutput = stdout
         p.standardError = stderr
-        do { try p.run() } catch { lastError = "could not launch \(cli)"; return nil }
+        do { try p.run() } catch { return .failure(Failure(detail: "could not launch \(cli)")) }
         stdin.fileHandleForWriting.write(Data(prompt.utf8))
         stdin.fileHandleForWriting.closeFile()
 
@@ -78,8 +88,7 @@ enum Tutor {
         while p.isRunning, Date() < deadline { usleep(100_000) }
         if p.isRunning {
             p.terminate()
-            lastError = "timed out after \(Int(timeout))s"
-            return nil
+            return .failure(Failure(detail: "timed out after \(Int(timeout))s"))
         }
         p.waitUntilExit()
         // Wait for the readers rather than sleeping and hoping.
@@ -90,12 +99,10 @@ enum Tutor {
         let seconds = Int(Date().timeIntervalSince(started))
         if text?.isEmpty ?? true {
             let err = String(data: errorData, encoding: .utf8) ?? ""
-            lastError = "empty reply after \(seconds)s"
-                + (err.isEmpty ? "" : " — \(err.prefix(200))")
-            return nil
+            return .failure(Failure(detail: "empty reply after \(seconds)s"
+                + (err.isEmpty ? "" : " — \(err.prefix(200))")))
         }
-        lastError = "answered in \(seconds)s"
-        return text
+        return .success(text ?? "")
     }
 
     /// Who this is for. Prepended to every prompt, because "explain paged
@@ -119,7 +126,7 @@ enum Tutor {
     ///
     /// Asked for prerequisites *by id* so the result is a graph rather than a
     /// list; a curriculum without edges cannot tell you what to read first.
-    static func expand(seeds: [String], existing: [Concept], count: Int = 12) -> [Concept] {
+    static func expand(seeds: [String], existing: [Concept], count: Int = 12) -> Reply<[Concept]> {
         let known = existing.map { "\($0.id) — \($0.title) [\($0.status.rawValue)]" }
             .joined(separator: "\n")
         let prompt = """
@@ -150,8 +157,7 @@ enum Tutor {
             RELEVANCE: one sentence on why this specific reader should know it. Concrete. Not "it is fundamental". LaTeX for any mathematics, as $…$.
             ---
             """
-        guard let reply = ask(prompt) else { return [] }
-        return parse(reply)
+        return ask(prompt).map(parse)
     }
 
     static func parse(_ reply: String) -> [Concept] {
@@ -197,7 +203,7 @@ enum Tutor {
     /// is. Where several courses teach the same idea, that is a signal it is
     /// canonical rather than one department's taste, so the overlap is recorded.
     static func synthesise(courses: [(name: String, topics: [String])],
-                           existing: [Concept], count: Int = 24) -> [Concept] {
+                           existing: [Concept], count: Int = 24) -> Reply<[Concept]> {
         let known = existing.map { "\($0.id) — \($0.title)" }.joined(separator: "\n")
         let syllabi = courses.map { course in
             "## \(course.name)\n" + course.topics.prefix(90).joined(separator: "\n")
@@ -233,8 +239,7 @@ enum Tutor {
             COURSES: semicolon-separated course names that cover it, or none
             ---
             """
-        guard let reply = ask(prompt, timeout: 900) else { return [] }
-        return parse(reply)
+        return ask(prompt, timeout: 900).map(parse)
     }
 
     /// Rewrites Unicode mathematics as LaTeX.
@@ -248,7 +253,7 @@ enum Tutor {
     ///
     /// One call for the whole library rather than one per concept: this is a
     /// mechanical rewrite, and thirty-one round trips would take half an hour.
-    static func latexify(_ concepts: [Concept]) -> [String: (title: String, relevance: String)] {
+    static func latexify(_ concepts: [Concept]) -> Reply<[String: (title: String, relevance: String)]> {
         let listing = concepts.map { c in
             "ID: \(c.id)\nTITLE: \(c.title)\nRELEVANCE: \(c.relevance)"
         }.joined(separator: "\n---\n")
@@ -279,7 +284,11 @@ enum Tutor {
             RELEVANCE: the relevance line, with LaTeX where there is mathematics
             ---
             """
-        guard let reply = ask(prompt, timeout: 900) else { return [:] }
+        let reply: String
+        switch ask(prompt, timeout: 900) {
+        case .success(let text): reply = text
+        case .failure(let failure): return .failure(failure)
+        }
 
         var out: [String: (title: String, relevance: String)] = [:]
         for block in reply.components(separatedBy: "---") {
@@ -295,7 +304,7 @@ enum Tutor {
                   let relevance = fields["RELEVANCE"], !title.isEmpty else { continue }
             out[id] = (title, relevance)
         }
-        return out
+        return .success(out)
     }
 
     /// The next concepts these courses actually teach.
@@ -307,7 +316,7 @@ enum Tutor {
     /// step. The courses are the curriculum; the graph is how far through it you
     /// are.
     static func next(from courses: [(name: String, topics: [String])],
-                     existing: [Concept], count: Int = 12) -> [Concept] {
+                     existing: [Concept], count: Int = 12) -> Reply<[Concept]> {
         let covered = existing.map { c in
             c.courses.isEmpty ? c.title : "\(c.title) [\(c.courses.joined(separator: "; "))]"
         }.joined(separator: "\n")
@@ -346,8 +355,7 @@ enum Tutor {
             COURSES: semicolon-separated course names whose syllabus covers it
             ---
             """
-        guard let reply = ask(prompt, timeout: 900) else { return [] }
-        return parse(reply)
+        return ask(prompt, timeout: 900).map(parse)
     }
 
     /// Turns one batch of a resource's sections into concepts that cover it.
@@ -360,7 +368,7 @@ enum Tutor {
     /// judged selection of it. Depth of coverage is the model's call per
     /// section; what is not negotiable is that nothing is skipped.
     static func digest(resource: String, sections: [(title: String, text: String)],
-                       existing: [Concept], proposed: [Concept]) -> [Concept] {
+                       existing: [Concept], proposed: [Concept]) -> Reply<[Concept]> {
         let known = (existing.map { "\($0.id) — \($0.title)" }
                      + proposed.map { "\($0.id) — \($0.title) (from this resource, earlier sections)" })
             .joined(separator: "\n")
@@ -404,14 +412,15 @@ enum Tutor {
 
             \(material)
             """
-        guard let reply = ask(prompt, timeout: 900) else { return [] }
-        var out = parse(reply)
-        // Provenance is recorded by the app, not trusted to the model: every
-        // imported concept says what it was imported from.
-        for i in out.indices where !out[i].courses.contains(resource) {
-            out[i].courses.append(resource)
+        return ask(prompt, timeout: 900).map { reply in
+            var out = parse(reply)
+            // Provenance is recorded by the app, not trusted to the model: every
+            // imported concept says what it was imported from.
+            for i in out.indices where !out[i].courses.contains(resource) {
+                out[i].courses.append(resource)
+            }
+            return out
         }
-        return out
     }
 
     // MARK: - Writing one concept
@@ -424,7 +433,7 @@ enum Tutor {
     /// stated. Written from the entry so the two cannot disagree about facts,
     /// and carrying the same citations so it is no less checkable for being
     /// gentler.
-    static func walkthrough(_ concept: Concept, context: [Concept]) -> String? {
+    static func walkthrough(_ concept: Concept, context: [Concept]) -> Reply<String> {
         let prereqs = concept.requires
             .compactMap { id in context.first { $0.id == id }?.title }
             .joined(separator: ", ")
@@ -481,7 +490,7 @@ enum Tutor {
     }
 
     /// The explanation, with every claim attached to something checkable.
-    static func write(_ concept: Concept, context: [Concept]) -> Written? {
+    static func write(_ concept: Concept, context: [Concept]) -> Reply<Written> {
         let prereqs = concept.requires
             .compactMap { id in context.first { $0.id == id }?.title }
             .joined(separator: ", ")
@@ -529,7 +538,11 @@ enum Tutor {
             Then, after a line containing only TEST:, write the test for this \
             entry. \(testFormat)
             """
-        guard let reply = ask(prompt) else { return nil }
+        return ask(prompt).map(parseEntry)
+    }
+
+    /// The entry, its sources and its test, out of a reply.
+    static func parseEntry(_ reply: String) -> Written {
         // TEST: is split off first, so a URL or a question containing the word
         // SOURCES cannot cut the reply in the wrong place.
         let afterTest = reply.components(separatedBy: "\nTEST:")
@@ -590,7 +603,7 @@ enum Tutor {
 
     /// A fresh test for a concept that already has an entry — for when the
     /// questions are stale, or were written before this existed.
-    static func retest(_ concept: Concept) -> [Concept.Question] {
+    static func retest(_ concept: Concept) -> Reply<[Concept.Question]> {
         let prompt = """
             \(reader)
 
@@ -602,10 +615,14 @@ enum Tutor {
 
             \(testFormat)
             """
-        guard let reply = ask(prompt, timeout: 900) else { return [] }
-        // Tolerate a preamble: the questions start at the first ###.
-        let body = reply.components(separatedBy: "\nTEST:").last ?? reply
-        return Concept.questions(fromMarkdown: body)
+        return ask(prompt, timeout: 900).flatMap { reply in
+            // Tolerate a preamble: the questions start at the first ###.
+            let body = reply.components(separatedBy: "\nTEST:").last ?? reply
+            let questions = Concept.questions(fromMarkdown: body)
+            return questions.isEmpty
+                ? .failure(Failure(detail: "the reply held no questions: \(reply.prefix(160))"))
+                : .success(questions)
+        }
     }
 
     /// What the written answers were worth, 0…1 each, and why.
@@ -619,8 +636,8 @@ enum Tutor {
         var comment: String
     }
 
-    static func grade(_ answers: [(question: Concept.Question, answer: String)]) -> [Marked] {
-        guard !answers.isEmpty else { return [] }
+    static func grade(_ answers: [(question: Concept.Question, answer: String)]) -> Reply<[Marked]> {
+        guard !answers.isEmpty else { return .success([]) }
         let items = answers.enumerated().map { i, pair in
             """
             ---
@@ -644,8 +661,7 @@ enum Tutor {
             An answer that states the conclusion without the reasoning the scheme \
             asks for is at most 50. Full marks means the scheme is covered.
             """
-        guard let reply = ask(prompt, timeout: 600) else { return [] }
-        return parseMarks(reply)
+        return ask(prompt, timeout: 600).map(parseMarks)
     }
 
     /// The marks out of a reply. Split out so it can be checked without a model
@@ -664,5 +680,13 @@ enum Tutor {
                                   ? bits[1].trimmingCharacters(in: .whitespaces) : ""))
         }
         return out
+    }
+}
+
+extension Result where Failure == Tutor.Failure {
+    /// The reason a call came back empty, or nil if it succeeded.
+    var failureDetail: String? {
+        if case .failure(let f) = self { return f.detail }
+        return nil
     }
 }

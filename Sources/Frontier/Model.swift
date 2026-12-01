@@ -39,7 +39,8 @@ final class Model: ObservableObject {
     var current: Concept? { selected.flatMap { id in concepts.first { $0.id == id } } }
 
     func mark(_ concept: Concept, _ status: Concept.Status) {
-        var c = concept
+        // The button's copy may predate a job that has since finished.
+        var c = Model.latest(concept) ?? concept
         c.status = status
         c.learnedOn = status == .known ? Date() : nil
         switch status {
@@ -67,7 +68,7 @@ final class Model: ObservableObject {
     /// button is not evidence about what you know, so the gap grew whether or
     /// not you were learning; a score is evidence, so the gap now follows it.
     func record(score: Double, for concept: Concept) {
-        var c = concept
+        var c = Model.latest(concept) ?? concept
         c.status = .learning
         c.lastScore = score
         let next = Frontier.nextDue(for: c, score: score)
@@ -119,14 +120,45 @@ final class Model: ObservableObject {
     /// A reply that came without a TEST section keeps the test the concept
     /// already has: an entry rewritten without questions is still better
     /// tested by the old ones than by none.
+    ///
+    /// Applied to the concept as it is *now*, not to the copy taken when the
+    /// job started: writing takes minutes, and anything that happened in them
+    /// — "I know this", a test result, a new due date — must survive the
+    /// entry arriving. Only the fields the job produced are changed.
     @discardableResult
-    static func apply(_ written: Tutor.Written, to concept: Concept) -> Concept {
-        var c = concept
+    static func apply(_ written: Tutor.Written, to concept: Concept) -> Concept? {
+        guard var c = latest(concept) else { return nil }
         c.body = written.body
         if !written.questions.isEmpty { c.questions = written.questions }
         c.sources = written.sources
         Store.shared.save(c)
         return c
+    }
+
+    /// Files a new test, on the concept as it is now.
+    @discardableResult
+    static func apply(questions: [Concept.Question], to concept: Concept) -> Concept? {
+        guard !questions.isEmpty, var c = latest(concept) else { return nil }
+        c.questions = questions
+        Store.shared.save(c)
+        return c
+    }
+
+    /// Files a walkthrough, on the concept as it is now.
+    @discardableResult
+    static func apply(walkthrough: String, to concept: Concept) -> Concept? {
+        guard !walkthrough.isEmpty, var c = latest(concept) else { return nil }
+        c.walkthrough = walkthrough
+        Store.shared.save(c)
+        return c
+    }
+
+    /// The concept as it is on disk now — re-read, because it may have been
+    /// marked, graded or edited by hand since `concept` was copied. Nil if it
+    /// has since been deleted, so a late job does not resurrect it.
+    static func latest(_ concept: Concept) -> Concept? {
+        Store.shared.reload()
+        return Store.shared.concept(concept.id)
     }
 
     /// Writes a test for an entry that has none.
@@ -146,9 +178,7 @@ final class Model: ObservableObject {
                     self.note = "No test came back — \(result.failureDetail ?? "no detail")"
                     return
                 }
-                var c = concept
-                c.questions = questions
-                Store.shared.save(c)
+                Model.apply(questions: questions, to: concept)
                 self.load()
             }
         }
@@ -168,9 +198,7 @@ final class Model: ObservableObject {
                     self.note = "No answer — \(result.failureDetail ?? "no detail")"
                     return
                 }
-                var c = concept
-                c.walkthrough = text
-                Store.shared.save(c)
+                Model.apply(walkthrough: text, to: concept)
                 self.load()
             }
         }

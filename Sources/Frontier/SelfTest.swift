@@ -68,6 +68,40 @@ enum SelfTest {
               && (try? succeeding?.get()) == "an answer",
               "got \(failing?.failureDetail ?? "nil") / \(String(describing: succeeding))")
 
+        // --- a job finishing does not undo what happened while it ran
+        //
+        // Writing, retesting and walking through take minutes. Each used to
+        // save the copy of the concept taken when it started, so pressing
+        // "I know this" — or getting a test marked — in the meantime was
+        // silently reverted when the job came back.
+        for job in ["entry", "test", "walkthrough"] {
+            var started = make("racy-\(job)")
+            started.body = "## old\n\nold"
+            Store.shared.save(started)
+            var meanwhile = started               // what happened during the job
+            meanwhile.status = .known
+            meanwhile.learnedOn = Date()
+            meanwhile.lastScore = 0.9
+            meanwhile.dueOn = Date().addingTimeInterval(86_400)
+            Store.shared.save(meanwhile)
+            switch job {
+            case "entry":
+                Model.apply(Tutor.Written(body: "## new\n\nnew", sources: []), to: started)
+            case "test":
+                Model.apply(questions: [.init(prompt: "Q?", expected: "A")], to: started)
+            default:
+                Model.apply(walkthrough: "## walk\n\nwalk", to: started)
+            }
+            let after = Store.shared.concept(started.id)
+            let produced = job == "entry" ? after?.body == "## new\n\nnew"
+                : job == "test" ? after?.questions.count == 1
+                : after?.walkthrough == "## walk\n\nwalk"
+            check("a finished \(job) job keeps what changed while it ran",
+                  after?.status == .known && after?.lastScore == 0.9
+                  && after?.learnedOn != nil && after?.dueOn != nil && produced,
+                  "got status \(after?.status.rawValue ?? "nil"), score \(after?.lastScore ?? -1)")
+        }
+
         // --- sending the prompt
         //
         // The prompt used to be written to stdin synchronously, before the
@@ -110,7 +144,7 @@ enum SelfTest {
         let rewritten = Model.apply(Tutor.Written(body: "## new\n\nthe new entry", sources: []),
                                     to: tested)
         check("a rewrite with no TEST section keeps the existing test",
-              rewritten.questions.count == 1
+              rewritten?.questions.count == 1
               && Store.shared.concept("tested")?.questions.count == 1
               && Store.shared.concept("tested")?.body.contains("the new entry") == true,
               "the test was wiped whenever the reply lacked one")

@@ -113,7 +113,7 @@ enum CLI {
             s.reachable = SourceCheck.reachable(s.url)
             return s
         }
-        c = Model.apply(written, to: c)
+        c = Model.apply(written, to: c) ?? c
         print(c.body)
         print("\nsources:")
         for s in c.sources {
@@ -170,15 +170,14 @@ enum CLI {
     }
 
     static func walk(_ id: String) -> Never {
-        guard var c = Store.shared.concept(id) else { print("no concept: \(id)"); exit(1) }
+        guard let c = Store.shared.concept(id) else { print("no concept: \(id)"); exit(1) }
         guard Tutor.isAvailable else { print("claude CLI not found"); exit(1) }
         print("walking through \(c.title)…")
         let result = Tutor.walkthrough(c, context: Store.shared.concepts)
         guard let text = try? result.get() else {
             print("no answer — \(result.failureDetail ?? "no detail")"); exit(1)
         }
-        c.walkthrough = text
-        Store.shared.save(c)
+        Model.apply(walkthrough: text, to: c)
         print(text)
         exit(0)
     }
@@ -261,7 +260,7 @@ enum CLI {
 
     /// `--retest <id>` — write a fresh test for an entry that already exists.
     static func retest(_ id: String) -> Never {
-        guard var c = Store.shared.concept(id) else { print("no concept: \(id)"); exit(1) }
+        guard let c = Store.shared.concept(id) else { print("no concept: \(id)"); exit(1) }
         guard c.isWritten else { print("\(c.title) has no entry to test on"); exit(1) }
         guard Tutor.isAvailable else { print("claude CLI not found"); exit(1) }
         print("writing a test for \(c.title)…")
@@ -269,8 +268,7 @@ enum CLI {
         guard let questions = try? result.get(), !questions.isEmpty else {
             print("nothing came back — \(result.failureDetail ?? "no detail")"); exit(1)
         }
-        c.questions = questions
-        Store.shared.save(c)
+        Model.apply(questions: questions, to: c)
         print("\n" + Concept.markdown(for: questions))
         exit(0)
     }

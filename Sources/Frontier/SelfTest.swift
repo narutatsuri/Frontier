@@ -17,6 +17,34 @@ enum SelfTest {
             if !ok { fails += 1 }
         }
 
+        // --- isolation: a temporary store and no real model
+        //
+        // Set before anything touches Store, which reads FRONTIER_ROOT once.
+        // FRONTIER_CLAUDE points at a path that does not exist until a check
+        // writes a scripted stand-in there, so no check can reach the real CLI.
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("frontier-selftest-\(getpid())-\(UUID().uuidString.prefix(8))")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        setenv("FRONTIER_ROOT", scratch.appendingPathComponent("store").path, 1)
+        setenv("FRONTIER_CLAUDE", scratch.appendingPathComponent("no-claude-here").path, 1)
+        guard Store.root.path.hasPrefix(scratch.path) else {
+            print("FAIL  the store is not isolated — refusing to run checks that write")
+            exit(1)
+        }
+        Store.shared.bootstrap()
+        /// Installs a shell script as the `claude` the app will run.
+        @discardableResult
+        func fakeClaude(_ name: String, _ script: String) -> String {
+            let url = scratch.appendingPathComponent(name)
+            try? ("#!/bin/sh\n" + script + "\n").write(to: url, atomically: true, encoding: .utf8)
+            chmod(url.path, 0o755)
+            setenv("FRONTIER_CLAUDE", url.path, 1)
+            return url.path
+        }
+        _ = fakeClaude
+        check("the self-test writes only to a temporary store",
+              Store.conceptsDir.path.hasPrefix(scratch.path) && Tutor.cliPath == nil)
+
         func make(_ id: String, requires: [String] = [], status: Concept.Status = .unread,
                   area: Concept.Area = .systems, dated: Date? = nil) -> Concept {
             var c = Concept(id: id, title: id.capitalized)

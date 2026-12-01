@@ -13,6 +13,11 @@ import Foundation
 /// somewhere to go when a line smells off.
 enum Tutor {
     static var cliPath: String? {
+        // A stand-in executable, for --selftest: it exercises the subprocess
+        // handling with scripted replies and never reaches the real model.
+        if let fake = ProcessInfo.processInfo.environment["FRONTIER_CLAUDE"], !fake.isEmpty {
+            return FileManager.default.isExecutableFile(atPath: fake) ? fake : nil
+        }
         let candidates = [
             FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".local/bin/claude").path,

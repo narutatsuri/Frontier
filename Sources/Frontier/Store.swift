@@ -9,8 +9,17 @@ import Foundation
 final class Store {
     static let shared = Store()
 
-    static let root = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Frontier")
+    /// `FRONTIER_ROOT` overrides it, read once on first use. That is how
+    /// `--selftest` exercises saving and loading against a temporary directory
+    /// instead of the real curriculum.
+    static let root: URL = {
+        if let override = ProcessInfo.processInfo.environment["FRONTIER_ROOT"],
+           !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Frontier")
+    }()
     static var conceptsDir: URL { root.appendingPathComponent("concepts") }
 
     private(set) var concepts: [Concept] = []

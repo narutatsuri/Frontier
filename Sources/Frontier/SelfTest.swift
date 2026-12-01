@@ -676,6 +676,24 @@ enum SelfTest {
               "got \(parts.count) batches, second titled \(parts[1].first?.title ?? "-")")
         check("no batch exceeds the cap",
               parts.allSatisfy { $0.reduce(0) { $0 + $1.text.count } <= 10_000 })
+        // PDF text: single newlines, never a blank line. And a run with no
+        // break at all. Both used to go out as one batch, however long.
+        let pdfLike = [Resource.Section(
+            title: "Chapter",
+            text: Array(repeating: String(repeating: "y", count: 900), count: 40)
+                .joined(separator: "\n"))]
+        let pdfParts = Resource.batches(pdfLike, cap: 10_000)
+        check("a chapter with only single newlines is split under the cap",
+              pdfParts.count >= 4
+              && pdfParts.allSatisfy { $0.reduce(0) { $0 + $1.text.count } <= 10_000 }
+              && pdfParts.flatMap { $0 }.reduce(0) { $0 + $1.text.filter { $0 == "y" }.count } == 36_000,
+              "got \(pdfParts.count) batches of \(pdfParts.map { $0.reduce(0) { $0 + $1.text.count } })")
+        let unbroken = Resource.batches([Resource.Section(
+            title: "Wall", text: String(repeating: "z", count: 25_000))], cap: 10_000)
+        check("and a run with no break at all is cut at the cap",
+              unbroken.count == 3
+              && unbroken.allSatisfy { $0.reduce(0) { $0 + $1.text.count } <= 10_000 },
+              "got \(unbroken.map { $0.reduce(0) { $0 + $1.text.count } })")
 
         // --- the reading pane actually typesets the mathematics
         //

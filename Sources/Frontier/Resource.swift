@@ -278,19 +278,12 @@ enum Resource {
         var split: [Section] = []
         for s in sections {
             if s.text.count <= cap { split.append(s); continue }
-            var part = 1
-            var current = ""
-            for para in s.text.components(separatedBy: "\n\n") {
-                if current.count + para.count > cap, !current.isEmpty {
-                    split.append(Section(title: "\(s.title) (part \(part))", text: current))
-                    part += 1
-                    current = ""
-                }
-                current += (current.isEmpty ? "" : "\n\n") + para
-            }
-            if !current.isEmpty {
-                split.append(Section(title: part == 1 ? s.title : "\(s.title) (part \(part))",
-                                     text: current))
+            let pieces = chunks(s.text, cap: cap)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            for (i, piece) in pieces.enumerated() {
+                split.append(Section(title: pieces.count == 1 ? s.title : "\(s.title) (part \(i + 1))",
+                                     text: piece))
             }
         }
         var out: [[Section]] = []
@@ -304,6 +297,43 @@ enum Resource {
             size += s.text.count
         }
         if !batch.isEmpty { out.append(batch) }
+        return out
+    }
+
+    /// `text` cut into pieces of at most `cap` characters, at the coarsest
+    /// boundary that works: paragraphs, then lines, then sentences, then
+    /// words, then — for a run with no break at all — every `cap` characters.
+    ///
+    /// Paragraphs alone were not enough: PDF text is joined with single
+    /// newlines, so a long chapter had no blank line to split on and went to
+    /// the model as one batch far over the cap. Separators stay attached to
+    /// the piece before them, so the pieces concatenate back to `text`.
+    static func chunks(_ text: String, cap: Int,
+                       separators: [String] = ["\n\n", "\n", ". ", " "]) -> [String] {
+        let size = text.count
+        guard size > cap else { return size == 0 ? [] : [text] }
+        guard let sep = separators.first else {
+            var out: [String] = []
+            var rest = Substring(text)
+            while !rest.isEmpty { out.append(String(rest.prefix(cap))); rest = rest.dropFirst(cap) }
+            return out
+        }
+        let finer = Array(separators.dropFirst())
+        var parts = text.components(separatedBy: sep)
+        guard parts.count > 1 else { return chunks(text, cap: cap, separators: finer) }
+        for i in parts.indices.dropLast() { parts[i] += sep }
+        var out: [String] = []
+        var current = "", currentSize = 0
+        for part in parts {
+            for piece in chunks(part, cap: cap, separators: finer) {
+                let pieceSize = piece.count
+                if currentSize + pieceSize > cap, !current.isEmpty {
+                    out.append(current); current = ""; currentSize = 0
+                }
+                current += piece; currentSize += pieceSize
+            }
+        }
+        if !current.isEmpty { out.append(current) }
         return out
     }
 

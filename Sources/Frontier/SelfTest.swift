@@ -68,6 +68,25 @@ enum SelfTest {
               && (try? succeeding?.get()) == "an answer",
               "got \(failing?.failureDetail ?? "nil") / \(String(describing: succeeding))")
 
+        // --- sending the prompt
+        //
+        // The prompt used to be written to stdin synchronously, before the
+        // output was drained and outside the timeout. A CLI that exited without
+        // reading it raised SIGPIPE and took the whole app down; one that never
+        // read it blocked the write, and so the app's job, for ever.
+        let bigPrompt = String(repeating: "a long prompt line\n", count: 60_000)   // ~1 MB
+        fakeClaude("quitter", "exit 3")
+        let quit = Tutor.ask(bigPrompt, timeout: 20)
+        check("a CLI that exits without reading the prompt is a failure, not a crash",
+              (try? quit.get()) == nil, "got \(String(describing: quit))")
+        fakeClaude("sulker", "exec sleep 30")
+        let sulkStart = Date()
+        let sulk = Tutor.ask(bigPrompt, timeout: 2)
+        let sulkTime = Date().timeIntervalSince(sulkStart)
+        check("a CLI that never reads the prompt is still bound by the timeout",
+              (try? sulk.get()) == nil && sulkTime < 8,
+              "returned after \(Int(sulkTime))s — \(sulk.failureDetail ?? "")")
+
         // --- a CLI error is not an entry
         //
         // A logged-out or out-of-credit CLI prints its complaint on stdout. It

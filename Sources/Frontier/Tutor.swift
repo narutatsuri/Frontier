@@ -63,8 +63,6 @@ enum Tutor {
         p.standardOutput = stdout
         p.standardError = stderr
         do { try p.run() } catch { return .failure(Failure(detail: "could not launch \(cli)")) }
-        stdin.fileHandleForWriting.write(Data(prompt.utf8))
-        stdin.fileHandleForWriting.closeFile()
 
         // Both pipes are drained, each on its own queue.
         //
@@ -84,6 +82,23 @@ enum Tutor {
             let data = stderr.fileHandleForReading.readDataToEndOfFile()
             lock.lock(); errors = data; lock.unlock()
         }
+        // The prompt goes in on its own queue, after the drains have started and
+        // inside the timeout below. Written inline it blocked for ever on a CLI
+        // that never read it, and a CLI that exited first raised SIGPIPE, which
+        // killed the app. SIGPIPE is ignored at launch (FrontierApp.init), so
+        // that case arrives here as a thrown EPIPE.
+        var sendError: String?
+        let sent = DispatchSemaphore(value: 0)
+        DispatchQueue(label: "tutor.in").async {
+            let handle = stdin.fileHandleForWriting
+            do {
+                try handle.write(contentsOf: Data(prompt.utf8))
+            } catch {
+                lock.lock(); sendError = "it stopped reading its input"; lock.unlock()
+            }
+            try? handle.close()
+            sent.signal()
+        }
         let deadline = Date().addingTimeInterval(timeout)
         while p.isRunning, Date() < deadline { usleep(100_000) }
         if p.isRunning {
@@ -93,13 +108,19 @@ enum Tutor {
         p.waitUntilExit()
         // Wait for the readers rather than sleeping and hoping.
         _ = group.wait(timeout: .now() + 10)
-        lock.lock(); let data = output; let errorData = errors; lock.unlock()
+        _ = sent.wait(timeout: .now() + 2)
+        lock.lock(); let data = output; let errorData = errors; let unsent = sendError; lock.unlock()
         let text = String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let seconds = Int(Date().timeIntervalSince(started))
         // A failing CLI often says why on stdout — "Credit balance is too
         // low", "Invalid API key · Please run /login" — and that text used to
         // be saved as the entry. A non-zero exit is a failure whatever it printed.
+        // An answer to half a prompt is not an answer to the prompt.
+        if let unsent {
+            return .failure(Failure(detail: "could not send the prompt (\(unsent)); "
+                + "claude exited with status \(p.terminationStatus)"))
+        }
         if p.terminationStatus != 0 {
             let err = String(data: errorData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

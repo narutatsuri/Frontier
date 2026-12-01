@@ -7,6 +7,10 @@ struct FrontierApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     init() {
+        // A pipe to a child that has exited raises SIGPIPE, whose default action
+        // is to kill this process. Ignored, a write to it throws EPIPE instead,
+        // which Tutor.ask reports as a failed call.
+        signal(SIGPIPE, SIG_IGN)
         let args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--selftest") { MainActor.assumeIsolated { SelfTest.run() } }
         MainActor.assumeIsolated { CLI.run(args) }

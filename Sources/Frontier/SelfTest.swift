@@ -345,6 +345,14 @@ enum SelfTest {
         check("a concept with no test is unchanged by all this",
               Concept(markdown: make("plain").markdown)?.questions.isEmpty == true)
         check("a file with no id is refused", Concept(markdown: "---\ntitle: x\n---\n\nbody") == nil)
+        let crlf = Concept(markdown: c.markdown.replacingOccurrences(of: "\n", with: "\r\n"))
+        check("a file saved with CRLF line endings still parses",
+              crlf?.id == c.id && crlf?.requires == c.requires
+              && crlf?.body.contains("Blocks, not one buffer") == true
+              && crlf?.title.hasSuffix("\r") == false,
+              "it failed to parse, and the concept vanished from the graph")
+        check("a closing fence with trailing spaces still closes",
+              Concept(markdown: "---\nid: spaced\n--- \n\nbody")?.body == "body")
         check("slugs are stable and typeable",
               Concept.slug("Paged Attention (vLLM)") == "paged-attention-vllm")
 

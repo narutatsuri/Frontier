@@ -244,10 +244,16 @@ extension Concept {
 
     /// Parses our own dialect. `source:` may appear many times, so the generic
     /// key-value pass cannot own it.
-    init?(markdown text: String) {
-        guard text.hasPrefix("---") else { return nil }
+    init?(markdown raw: String) {
+        // Line endings normalised first: a file saved with CRLF (Windows
+        // editors, some sync tools) has "---\r" as its fence, which used to
+        // match nothing — and a concept whose file does not parse vanishes.
+        let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         let lines = text.components(separatedBy: "\n")
-        guard let close = lines.dropFirst().firstIndex(of: "---") else { return nil }
+        func isFence(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces) == "---" }
+        guard let first = lines.first, isFence(first) else { return nil }
+        guard let close = lines.dropFirst().firstIndex(where: isFence) else { return nil }
 
         var front: [String: String] = [:]
         var sources: [Source] = []

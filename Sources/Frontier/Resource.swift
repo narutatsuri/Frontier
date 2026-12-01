@@ -217,10 +217,9 @@ enum Resource {
         }
         var sections: [Section] = []
         if bounds.count >= 3 {
-            for (i, b) in bounds.enumerated() {
-                let end = i + 1 < bounds.count ? bounds[i + 1].page : doc.pageCount
-                let text = pageText(doc, from: b.page, to: end)
-                if text.count > 200 { sections.append(Section(title: b.title, text: text)) }
+            for chapter in chapterRanges(bounds, pageCount: doc.pageCount) {
+                let text = pageText(doc, from: chapter.pages.lowerBound, to: chapter.pages.upperBound)
+                if text.count > 200 { sections.append(Section(title: chapter.title, text: text)) }
             }
         } else {
             // No usable outline: fixed windows, titled by page range so the
@@ -240,8 +239,31 @@ enum Resource {
         return Loaded(name: name, origin: url.path, sections: sections)
     }
 
+    /// Each outline entry's page range, in page order.
+    ///
+    /// An outline is not always in page order (appendices listed first, an
+    /// out-of-order bookmark), and `page ..< nextEntry.page` on an unsorted
+    /// outline is a reversed range, which traps. Sorted by page, clamped to the
+    /// document, and entries that share a page give way to the last of them.
+    static func chapterRanges(_ bounds: [(title: String, page: Int)], pageCount: Int)
+        -> [(title: String, pages: Range<Int>)] {
+        guard pageCount > 0 else { return [] }
+        let sorted = bounds.enumerated()
+            .map { (title: $0.element.title, page: min(max($0.element.page, 0), pageCount - 1),
+                    order: $0.offset) }
+            .sorted { ($0.page, $0.order) < ($1.page, $1.order) }
+        var out: [(title: String, pages: Range<Int>)] = []
+        for (i, b) in sorted.enumerated() {
+            let end = i + 1 < sorted.count ? sorted[i + 1].page : pageCount
+            guard end > b.page else { continue }
+            out.append((b.title, b.page ..< end))
+        }
+        return out
+    }
+
     private static func pageText(_ doc: PDFDocument, from: Int, to: Int) -> String {
         var out = ""
+        guard from < to else { return out }
         for i in from..<to { out += (doc.page(at: i)?.string ?? "") + "\n" }
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }

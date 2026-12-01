@@ -195,6 +195,18 @@ enum SelfTest {
               && importNote.contains("failed") && importNote.contains("timed out"),
               "got \"\(importNote)\"")
 
+        // --- a PDF outline out of page order
+        //
+        // Chapter ranges were `page ..< next.page` in outline order, so an
+        // outline listing an appendix first made a reversed range: a trap.
+        let outline: [(title: String, page: Int)] = [("Appendix", 40), ("One", 0), ("Two", 12),
+                                                     ("Two, again", 12), ("Three", 25)]
+        let ranges = Resource.chapterRanges(outline, pageCount: 50)
+        check("PDF chapters come out in page order, whatever order the outline is in",
+              ranges.map(\.title) == ["One", "Two, again", "Three", "Appendix"]
+              && ranges.map(\.pages) == [0..<12, 12..<25, 25..<40, 40..<50],
+              "got \(ranges.map { "\($0.title) \($0.pages)" })")
+
         // --- sending the prompt
         //
         // The prompt used to be written to stdin synchronously, before the

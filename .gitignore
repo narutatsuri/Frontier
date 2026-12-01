@@ -3,3 +3,4 @@ build/
 *.iconset/
 DerivedData/
 .DS_Store
+._*

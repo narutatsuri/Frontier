@@ -222,31 +222,34 @@ final class Model: ObservableObject {
                 return
             }
             let batches = Resource.batches(loaded.sections)
-            var proposed: [Concept] = []
-            var addedTotal = 0
-            var lastFailure: String?
-            for (i, batch) in batches.enumerated() {
-                await MainActor.run {
-                    self.importProgress = "\(loaded.name) — section \(i + 1) of \(batches.count)…"
-                }
-                let result = Tutor.digest(
-                    resource: loaded.name,
-                    sections: batch.map { ($0.title, $0.text) },
-                    existing: existing, proposed: proposed)
-                lastFailure = result.failureDetail ?? lastFailure
-                let concepts = (try? result.get()) ?? []
-                proposed += concepts
+            let name = loaded.name
+            let outcome = Importer.run(
+                batches,
+                digest: { batch, proposed in
+                    Tutor.digest(resource: name, sections: batch.map { ($0.title, $0.text) },
+                                 existing: existing, proposed: proposed)
+                },
                 // Saved as they arrive, so a failure halfway keeps the chapters
                 // already digested rather than discarding twenty minutes.
-                addedTotal += await MainActor.run { Store.shared.add(concepts) }
-                await MainActor.run { self.load() }
-            }
-            let total = addedTotal, name = loaded.name, why = lastFailure
+                add: { concepts in
+                    DispatchQueue.main.sync {
+                        MainActor.assumeIsolated {
+                            let added = Store.shared.add(concepts)
+                            self.load()
+                            return added
+                        }
+                    }
+                },
+                progress: { i in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            self.importProgress = "\(name) — section \(i + 1) of \(batches.count)…"
+                        }
+                    }
+                })
             await MainActor.run {
                 self.busy = nil; self.importProgress = nil
-                self.note = total == 0
-                    ? "Nothing came back — \(why ?? "no detail")."
-                    : "Imported \(total) concepts from \(name). The daily session now walks through it in order."
+                self.note = outcome.summary(name: name)
                 self.load()
             }
         }
@@ -281,5 +284,56 @@ final class Model: ObservableObject {
                 self.load()
             }
         }
+    }
+}
+
+/// Walks an import's batches through the model.
+///
+/// Split out of Model so the loop can be checked with a scripted digest. A
+/// batch that fails (a timeout, an error from the CLI) is retried once; one
+/// that fails twice is recorded, and the final message names it — it used to
+/// be skipped silently and the import reported as a success.
+enum Importer {
+    struct Outcome {
+        var added = 0
+        var batches = 0
+        /// The sections of each batch that failed twice, in order.
+        var failed: [String] = []
+        var lastFailure: String?
+
+        func summary(name: String) -> String {
+            if failed.isEmpty {
+                return added == 0
+                    ? "Nothing new came back from \(name)."
+                    : "Imported \(added) concepts from \(name). The daily session now walks through it in order."
+            }
+            let which = failed.prefix(4).joined(separator: "; ")
+                + (failed.count > 4 ? "; and \(failed.count - 4) more" : "")
+            return "Imported \(added) concepts from \(name), but \(failed.count) of \(batches) "
+                + "section batches failed, even after a retry: \(which) — \(lastFailure ?? "no detail"). "
+                + "Importing it again fills in what is missing and keeps what is there."
+        }
+    }
+
+    static func run(_ batches: [[Resource.Section]],
+                    digest: ([Resource.Section], [Concept]) -> Tutor.Reply<[Concept]>,
+                    add: ([Concept]) -> Int,
+                    progress: (Int) -> Void = { _ in }) -> Outcome {
+        var outcome = Outcome(batches: batches.count)
+        var proposed: [Concept] = []
+        for (i, batch) in batches.enumerated() {
+            progress(i)
+            var result = digest(batch, proposed)
+            if case .failure = result { result = digest(batch, proposed) }   // once more
+            switch result {
+            case .failure(let failure):
+                outcome.failed.append(batch.map(\.title).joined(separator: ", "))
+                outcome.lastFailure = failure.detail
+            case .success(let concepts):
+                proposed += concepts
+                outcome.added += add(concepts)
+            }
+        }
+        return outcome
     }
 }

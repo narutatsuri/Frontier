@@ -145,28 +145,29 @@ enum CLI {
         // twenty-minute import trusts it.
         if planOnly { exit(0) }
 
-        var proposed: [Concept] = []
-        var addedTotal = 0
-        for (i, batch) in batches.enumerated() {
-            print("\n[\(i + 1)/\(batches.count)] \(batch.map(\.title).joined(separator: " · ").prefix(90))")
-            let result = Tutor.digest(
-                resource: loaded.name,
-                sections: batch.map { ($0.title, $0.text) },
-                existing: Store.shared.concepts, proposed: proposed)
-            let concepts = (try? result.get()) ?? []
-            guard !concepts.isEmpty else {
-                print("   nothing came back — \(result.failureDetail ?? "no detail")")
-                continue
-            }
-            proposed += concepts
-            let added = Store.shared.add(concepts)
-            addedTotal += added
-            for c in concepts { print("   + \(c.id)  [\(c.area.label)]") }
-            if added < concepts.count { print("   (\(concepts.count - added) already existed)") }
-        }
-        print("\nimported \(addedTotal) concepts from \"\(loaded.name)\"")
+        let outcome = Importer.run(
+            batches,
+            digest: { batch, proposed in
+                print(batch.map(\.title).joined(separator: " · ").prefix(90))
+                let result = Tutor.digest(
+                    resource: loaded.name,
+                    sections: batch.map { ($0.title, $0.text) },
+                    existing: MainActor.assumeIsolated { Store.shared.concepts },
+                    proposed: proposed)
+                if let why = result.failureDetail { print("   nothing came back — \(why)") }
+                return result
+            },
+            add: { concepts in
+                let added = MainActor.assumeIsolated { Store.shared.add(concepts) }
+                for c in concepts { print("   + \(c.id)  [\(c.area.label)]") }
+                if added < concepts.count { print("   (\(concepts.count - added) already existed)") }
+                return added
+            },
+            progress: { i in print("\n[\(i + 1)/\(batches.count)] ", terminator: "") })
+        let addedTotal = outcome.added
+        print("\n" + outcome.summary(name: "\"\(loaded.name)\""))
         report()
-        exit(addedTotal > 0 ? 0 : 1)
+        exit(addedTotal > 0 && outcome.failed.isEmpty ? 0 : 1)
     }
 
     static func walk(_ id: String) -> Never {

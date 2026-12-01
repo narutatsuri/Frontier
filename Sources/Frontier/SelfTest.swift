@@ -168,6 +168,33 @@ enum SelfTest {
               && Store.shared.concept("pair-p")?.requires == ["pair-q"],
               "got cycles \(Frontier.cycles(Store.shared.concepts))")
 
+        // --- an import that partly fails says so
+        //
+        // A batch whose digest failed (a timeout) used to be skipped silently,
+        // and the import finished with "Imported N concepts" as if complete.
+        let importBatches = ["Ch1", "Ch2", "Ch3"].map { [Resource.Section(title: $0, text: "text")] }
+        var attempts: [String: Int] = [:]
+        let outcome = Importer.run(
+            importBatches,
+            digest: { batch, _ in
+                let title = batch[0].title
+                attempts[title, default: 0] += 1
+                switch (title, attempts[title]!) {
+                case ("Ch2", 1): return .failure(Tutor.Failure(detail: "timed out after 900s"))
+                case ("Ch3", _): return .failure(Tutor.Failure(detail: "timed out after 900s"))
+                default: return .success([make("imported-\(title.lowercased())")])
+                }
+            },
+            add: { $0.count })
+        check("a failed import batch is retried once",
+              attempts["Ch2"] == 2 && attempts["Ch3"] == 2 && outcome.added == 2,
+              "attempts \(attempts), added \(outcome.added)")
+        let importNote = outcome.summary(name: "The Book")
+        check("and one that fails twice is named in the final message",
+              outcome.failed == ["Ch3"] && importNote.contains("Ch3")
+              && importNote.contains("failed") && importNote.contains("timed out"),
+              "got \"\(importNote)\"")
+
         // --- sending the prompt
         //
         // The prompt used to be written to stdin synchronously, before the

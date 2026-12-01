@@ -193,6 +193,9 @@ enum Tutor {
 
     static func parse(_ reply: String) -> [Concept] {
         var out: [Concept] = []
+        // Ids within one reply are unique: a block repeated verbatim is
+        // dropped, and two titles whose truncated slugs meet get a suffix.
+        var titles: [String: String] = [:]
         for block in reply.components(separatedBy: "---") {
             var fields: [String: String] = [:]
             for line in block.components(separatedBy: "\n") {
@@ -207,6 +210,12 @@ enum Tutor {
             guard let rawID = fields["ID"], !rawID.isEmpty, let title = fields["TITLE"],
                   !title.isEmpty else { continue }
             var c = Concept(id: Concept.slug(rawID), title: title)
+            guard !c.id.isEmpty else { continue }
+            if let seen = titles[c.id] {
+                guard Concept.slug(seen, words: .max) != Concept.slug(title, words: .max) else { continue }
+                c.id = Concept.uniqueID(c.id, taken: Set(titles.keys))
+            }
+            titles[c.id] = title
             c.area = Concept.Area(rawValue: (fields["AREA"] ?? "").lowercased()) ?? .systems
             let requires = (fields["REQUIRES"] ?? "").lowercased()
             if requires != "none" {

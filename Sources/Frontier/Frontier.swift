@@ -211,7 +211,9 @@ enum Frontier {
     /// concepts permanently unreachable and the app would simply never suggest
     /// them.
     static func cycles(_ concepts: [Concept]) -> [[String]] {
-        let byID = Dictionary(uniqueKeysWithValues: concepts.map { ($0.id, $0) })
+        // First wins on a repeated id: a duplicate is a data problem to
+        // survive, not a reason to trap.
+        let byID = Dictionary(concepts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var colour: [String: Int] = [:]           // 0 unvisited, 1 on stack, 2 done
         var found: [[String]] = []
         var path: [String] = []

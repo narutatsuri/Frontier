@@ -371,9 +371,20 @@ extension Concept {
 
     /// `Paged Attention` → `paged-attention`. The id is the filename and the
     /// edge label, so it has to be stable and typeable.
-    static func slug(_ title: String) -> String {
+    ///
+    /// Truncated to six words, so two distinct titles can share a slug; ids
+    /// are made unique where concepts are created (`uniqueID`).
+    static func slug(_ title: String, words: Int = 6) -> String {
         let lower = title.lowercased()
             .replacingOccurrences(of: "[^a-z0-9 ]", with: " ", options: .regularExpression)
-        return lower.split(separator: " ").prefix(6).joined(separator: "-")
+        return lower.split(separator: " ").prefix(words).joined(separator: "-")
+    }
+
+    /// `base`, or `base-2`, `base-3`… — the first not in `taken`.
+    static func uniqueID(_ base: String, taken: Set<String>) -> String {
+        guard taken.contains(base) else { return base }
+        var n = 2
+        while taken.contains("\(base)-\(n)") { n += 1 }
+        return "\(base)-\(n)"
     }
 }

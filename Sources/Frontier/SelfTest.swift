@@ -102,6 +102,50 @@ enum SelfTest {
                   "got status \(after?.status.rawValue ?? "nil"), score \(after?.lastScore ?? -1)")
         }
 
+        // --- duplicate ids
+        //
+        // Everything indexes concepts by id, and Dictionary(uniqueKeysWithValues:)
+        // traps on a repeat — which a model reply repeating a block, or two
+        // titles meeting at the six-word slug cap, produced.
+        let longA = "Memory Hierarchy Of Modern Gpu Accelerators Registers"
+        let longB = "Memory Hierarchy Of Modern Gpu Accelerators Caches"
+        let twins = Tutor.parse("""
+            ID: \(Concept.slug(longA, words: .max))
+            TITLE: \(longA)
+            ---
+            ID: \(Concept.slug(longB, words: .max))
+            TITLE: \(longB)
+            ---
+            ID: \(Concept.slug(longA, words: .max))
+            TITLE: \(longA)
+            ---
+            """)
+        check("two titles that meet at the slug cap get distinct ids; a repeat is dropped",
+              twins.count == 2 && Set(twins.map(\.id)).count == 2,
+              "got \(twins.map(\.id))")
+        let repeated = [make("dup-id"), make("dup-id")]
+        let addedOnce = Store.shared.add(repeated)
+        check("adding a batch that repeats an id adds it once, without trapping",
+              addedOnce == 1 && Store.shared.concepts.filter { $0.id == "dup-id" }.count == 1)
+        var clash = make("dup-id")
+        clash.title = "A Different Concept Entirely"
+        Store.shared.add([clash])
+        check("a new concept whose id is taken by a different title gets a suffix",
+              Store.shared.concept("dup-id-2")?.title == "A Different Concept Entirely",
+              "it used to be dropped as 'already there'")
+        // A second file claiming an id already on disk — a Finder copy.
+        try? make("dup-id").markdown.write(
+            to: Store.conceptsDir.appendingPathComponent("dup-id copy.md"),
+            atomically: true, encoding: .utf8)
+        Store.shared.reload()
+        check("two files with one id load as one concept",
+              Store.shared.concepts.filter { $0.id == "dup-id" }.count == 1)
+        check("finding cycles survives a repeated id",
+              Frontier.cycles([make("r", requires: ["s"]), make("r"), make("s")]).isEmpty)
+        try? FileManager.default.removeItem(
+            at: Store.conceptsDir.appendingPathComponent("dup-id copy.md"))
+        Store.shared.reload()
+
         // --- sending the prompt
         //
         // The prompt used to be written to stdin synchronously, before the

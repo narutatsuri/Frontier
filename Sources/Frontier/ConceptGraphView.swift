@@ -44,8 +44,8 @@ struct ConceptGraphView: View {
             let l = unlockCounts[$0.id] ?? 0, r = unlockCounts[$1.id] ?? 0
             return l == r ? $0.id < $1.id : l > r
         }
-        importanceRank = Dictionary(uniqueKeysWithValues:
-            ranked.enumerated().map { ($0.element.id, $0.offset) })
+        importanceRank = Dictionary(
+            ranked.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: min)
         var dependants: [String: [String]] = [:]
         for c in model.concepts {
             for r in c.requires { dependants[r, default: []].append(c.id) }
@@ -189,7 +189,7 @@ struct ConceptGraphView: View {
     // MARK: - Drawing
 
     private func draw(in context: GraphicsContext, size: CGSize) {
-        let byID = Dictionary(uniqueKeysWithValues: model.concepts.map { ($0.id, $0) })
+        let byID = Dictionary(model.concepts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let ready = readyIDs
 
         // Once per frame, not per node — the per-node version of this is the

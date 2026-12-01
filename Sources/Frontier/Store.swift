@@ -34,10 +34,23 @@ final class Store {
     func reload() {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: Self.conceptsDir, includingPropertiesForKeys: nil)) ?? []
-        concepts = files
+        let parsed = files
             .filter { $0.pathExtension == "md" }
-            .compactMap { (try? String(contentsOf: $0, encoding: .utf8)).flatMap(Concept.init(markdown:)) }
-            .sorted { $0.id < $1.id }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .compactMap { url -> (file: String, concept: Concept)? in
+                (try? String(contentsOf: url, encoding: .utf8))
+                    .flatMap(Concept.init(markdown:))
+                    .map { (url.lastPathComponent, $0) }
+            }
+        // One concept per id. Two files can claim the same id — a copy made in
+        // Finder, a hand edit — and everything downstream indexes by id, so a
+        // duplicate used to trap the app on launch. The file named after the id
+        // wins; otherwise the first by filename.
+        var byID: [String: Concept] = [:]
+        for (file, c) in parsed {
+            if byID[c.id] == nil || file == c.filename { byID[c.id] = c }
+        }
+        concepts = byID.values.sorted { $0.id < $1.id }
     }
 
     func concept(_ id: String) -> Concept? { concepts.first { $0.id == id } }
@@ -56,8 +69,23 @@ final class Store {
     /// expansion cannot overwrite a concept you have since read and marked.
     @discardableResult
     func add(_ concepts: [Concept]) -> Int {
-        let existing = Set(self.concepts.map(\.id))
-        let incoming = concepts.filter { !existing.contains($0.id) }
+        // Same id and same title is the same concept proposed again — skipped,
+        // so re-running an import cannot overwrite one you have since read and
+        // marked. Same id and a *different* title is a collision (ids are
+        // truncated slugs, so two distinct titles can meet) and gets a suffix
+        // rather than being silently dropped. A batch that repeats an id
+        // counts once.
+        var titles: [String: String] = Dictionary(
+            self.concepts.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+        var incoming: [Concept] = []
+        for var c in concepts {
+            if let title = titles[c.id] {
+                guard Concept.slug(title, words: .max) != Concept.slug(c.title, words: .max) else { continue }
+                c.id = Concept.uniqueID(c.id, taken: Set(titles.keys))
+            }
+            titles[c.id] = c.title
+            incoming.append(c)
+        }
         // Prerequisites are repaired on the way in, against the graph as it will
         // be. The model writes `requires:` by inventing an id from a title, so
         // left alone every expansion adds a fresh crop of edges that point at
@@ -65,7 +93,7 @@ final class Store {
         // (see Frontier.resolve). Repairing here is what stops the loose ends
         // accumulating faster than --grow can fill them.
         let (repaired, _) = Frontier.relinked(self.concepts + incoming)
-        let byID = Dictionary(uniqueKeysWithValues: repaired.map { ($0.id, $0) })
+        let byID = Dictionary(repaired.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var added = 0
         for c in incoming {
             save(byID[c.id] ?? c)

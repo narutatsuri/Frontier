@@ -265,9 +265,9 @@ struct ContentView: View {
                 // concept had to say for itself. Capped, because a rationale
                 // that runs long should not push the offer off the screen.
                 VStack(alignment: .leading, spacing: 0) {
-                    ConceptPreview(markdown: document(concept)) { height in
+                    ConceptPreview(markdown: document(concept), onHeight: { height in
                         blurbHeight = height
-                    }
+                    })
                     .frame(height: min(max(blurbHeight, 90), 460))
                     unwritten(concept)
                     Spacer(minLength: 0)

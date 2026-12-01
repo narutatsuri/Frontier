@@ -146,6 +146,28 @@ enum SelfTest {
             at: Store.conceptsDir.appendingPathComponent("dup-id copy.md"))
         Store.shared.reload()
 
+        // --- a concept that can never be ready
+        //
+        // Requiring itself, or closing a loop, makes a concept permanently
+        // not-ready, and nothing on screen says why.
+        Store.shared.save(make("narcissus", requires: ["narcissus", "kv-base"]))
+        check("a concept is saved without requiring itself",
+              Store.shared.concept("narcissus")?.requires == ["kv-base"],
+              "got \(Store.shared.concept("narcissus")?.requires ?? [])")
+        Store.shared.save(make("loop-a"))
+        Store.shared.save(make("loop-b", requires: ["loop-a"]))
+        Store.shared.save(make("loop-c", requires: ["loop-b"]))
+        Store.shared.save(make("loop-a", requires: ["loop-c", "kv-base"]))
+        check("an edge that would close a loop is not saved",
+              Store.shared.concept("loop-a")?.requires == ["kv-base"]
+              && Frontier.cycles(Store.shared.concepts).isEmpty,
+              "got \(Store.shared.concept("loop-a")?.requires ?? [])")
+        Store.shared.add([make("pair-p", requires: ["pair-q"]), make("pair-q", requires: ["pair-p"])])
+        check("a batch that requires itself in a loop is added without the loop",
+              Frontier.cycles(Store.shared.concepts).isEmpty
+              && Store.shared.concept("pair-p")?.requires == ["pair-q"],
+              "got cycles \(Frontier.cycles(Store.shared.concepts))")
+
         // --- sending the prompt
         //
         // The prompt used to be written to stdin synchronously, before the

@@ -186,8 +186,9 @@ enum Frontier {
                 repairs.append((c.id, req, fixed))
                 return fixed
             }
-            // A repair can point two prerequisites at the same concept.
-            var seen: Set<String> = []
+            // A repair can point two prerequisites at the same concept; and a
+            // concept never requires itself.
+            var seen: Set<String> = [c.id]
             c.requires = c.requires.filter { seen.insert($0).inserted }
             out.append(c)
         }
@@ -204,6 +205,29 @@ enum Frontier {
             for r in c.requires where !present.contains(r) { out.insert(r) }
         }
         return out.sorted()
+    }
+
+    /// `c.requires` without itself, repeats, or any edge that would close a
+    /// loop through `graph` — a prerequisite that (transitively) already
+    /// requires `c`. Edges are kept in order, first come first kept.
+    static func acyclicRequires(of c: Concept, in graph: [Concept]) -> [String] {
+        var edges: [String: [String]] = [:]
+        for other in graph where other.id != c.id { edges[other.id] = other.requires }
+        var kept: [String] = []
+        for r in c.requires where r != c.id && !kept.contains(r) {
+            // Does r reach c through what is already there (and what c keeps)?
+            edges[c.id] = kept
+            var seen: Set<String> = []
+            var stack = [r]
+            var loops = false
+            while let next = stack.popLast() {
+                if next == c.id { loops = true; break }
+                guard seen.insert(next).inserted else { continue }
+                stack.append(contentsOf: edges[next] ?? [])
+            }
+            if !loops { kept.append(r) }
+        }
+        return kept
     }
 
     /// Cycles, which are always an authoring mistake: A cannot require B if B

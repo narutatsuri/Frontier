@@ -59,6 +59,11 @@ final class Store {
     func save(_ concept: Concept) -> URL {
         try? FileManager.default.createDirectory(at: Self.conceptsDir,
                                                  withIntermediateDirectories: true)
+        // Every write path comes through here — adding, relinking, editing — so
+        // this is where a concept is stopped from requiring itself or closing a
+        // loop. Either makes it (and the rest of the loop) never ready.
+        var concept = concept
+        concept.requires = Frontier.acyclicRequires(of: concept, in: concepts)
         let url = Self.conceptsDir.appendingPathComponent(concept.filename)
         try? concept.markdown.write(to: url, atomically: true, encoding: .utf8)
         reload()
